@@ -173,7 +173,7 @@ New-Item -Path $uninstallKey -Force | Out-Null
 $uninstallScript = Join-Path $install 'Uninstall.ps1'
 $uninstallCmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$uninstallScript`""
 Set-ItemProperty -Path $uninstallKey -Name DisplayName -Value 'AMSMTCFix (Apple Music SMTC Fix)'
-Set-ItemProperty -Path $uninstallKey -Name DisplayVersion -Value '1.0.0'
+Set-ItemProperty -Path $uninstallKey -Name DisplayVersion -Value '1.0.1'
 Set-ItemProperty -Path $uninstallKey -Name Publisher -Value 'AMSMTCFix'
 Set-ItemProperty -Path $uninstallKey -Name InstallLocation -Value $install
 Set-ItemProperty -Path $uninstallKey -Name DisplayIcon -Value $broker

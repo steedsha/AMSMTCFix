@@ -9,11 +9,25 @@
 
 namespace amsmtc::logic {
 
+inline bool IsHorizontalSpace(wchar_t c) noexcept {
+    return std::iswspace(c) != 0 ||
+           c == L'\u00A0' || // NBSP
+           c == L'\u2007' || // Figure Space
+           c == L'\u202F' || // Narrow NBSP
+           c == L'\u3000';   // Ideographic Space
+}
+
+inline bool IsBidiControl(wchar_t c) noexcept {
+    return c == L'\u200E' || c == L'\u200F' || c == L'\u061C' ||
+           (c >= L'\u202A' && c <= L'\u202E') ||
+           (c >= L'\u2066' && c <= L'\u2069');
+}
+
 inline std::wstring Trim(std::wstring_view s) {
     size_t start = 0;
-    while (start < s.size() && std::iswspace(s[start])) ++start;
+    while (start < s.size() && (IsHorizontalSpace(s[start]) || IsBidiControl(s[start]))) ++start;
     size_t end = s.size();
-    while (end > start && std::iswspace(s[end - 1])) --end;
+    while (end > start && (IsHorizontalSpace(s[end - 1]) || IsBidiControl(s[end - 1]))) --end;
     return std::wstring(s.substr(start, end - start));
 }
 
@@ -53,21 +67,60 @@ struct NormalizedMetadata {
     bool changed = false;
 };
 
-/// Apple Music puts "Artist — Album" (U+2014 em dash) into SMTC Artist and leaves AlbumTitle empty.
-/// Split it cleanly when AlbumTitle is empty; prefer explicit internal artist/album if supplied.
+/// Finds Apple Music's localized dash separator between Artist and Album
+/// (supports ASCII space / NBSP / narrow NBSP and optional RTL/LTR bidi marks around U+2014 or U+2013).
+/// Deliberately ignores plain ASCII '-' to avoid splitting hyphenated artist names like "Jay-Z".
+inline std::optional<std::pair<size_t, size_t>> FindArtistAlbumSeparator(std::wstring_view s) noexcept {
+    for (wchar_t dash : { L'\u2014', L'\u2013' }) {
+        for (size_t i = 0; i < s.size(); ++i) {
+            if (s[i] != dash) continue;
+
+            // Scan left past optional bidi controls, requiring at least one horizontal space.
+            size_t left = i;
+            while (left > 0 && IsBidiControl(s[left - 1])) --left;
+            size_t leftSpaceEnd = left;
+            while (left > 0 && IsHorizontalSpace(s[left - 1])) --left;
+            if (left == leftSpaceEnd) continue;
+
+            // Scan right past optional bidi controls, requiring at least one horizontal space.
+            size_t right = i + 1;
+            while (right < s.size() && IsBidiControl(s[right])) ++right;
+            size_t rightSpaceStart = right;
+            while (right < s.size() && IsHorizontalSpace(s[right])) ++right;
+            if (right == rightSpaceStart) continue;
+
+            return std::pair<size_t, size_t>{ left, right };
+        }
+    }
+    return std::nullopt;
+}
+
+/// Apple Music puts "Artist — Album" (or localized NBSP/en-dash/RTL variants) into SMTC Artist
+/// and leaves AlbumTitle empty. Split it cleanly when AlbumTitle is empty; prefer explicit internal
+/// artist/album if supplied. Idle placeholders are detected language-agnostically via playerKnownIdle
+/// and the dynamically loaded localized SMTCPlayer_NotPlaying string, with a small static fallback.
 inline NormalizedMetadata NormalizeMetadata(
     std::wstring_view smtcTitle,
     std::wstring_view smtcArtist,
     std::wstring_view smtcAlbum,
     std::wstring_view internalArtist = L"",
-    std::wstring_view internalAlbum = L"")
+    std::wstring_view internalAlbum = L"",
+    bool playerKnownIdle = false,
+    std::wstring_view localizedIdleTitle = L"")
 {
     NormalizedMetadata out;
     out.title = std::wstring(smtcTitle);
     out.artist = std::wstring(smtcArtist);
     out.album = std::wstring(smtcAlbum);
 
-    if (IsIdlePlaceholderTitle(smtcTitle) && Trim(smtcArtist).empty() && Trim(smtcAlbum).empty()) {
+    const std::wstring trimmedTitle = Trim(smtcTitle);
+    const std::wstring trimmedLocalizedIdle = Trim(localizedIdleTitle);
+    const bool matchesIdleTitle =
+        playerKnownIdle ||
+        (!trimmedLocalizedIdle.empty() && trimmedTitle == trimmedLocalizedIdle) ||
+        IsIdlePlaceholderTitle(trimmedTitle);
+
+    if (matchesIdleTitle && Trim(smtcArtist).empty() && Trim(smtcAlbum).empty()) {
         out.isIdlePlaceholder = true;
         if (!out.title.empty()) {
             out.title.clear();
@@ -88,12 +141,9 @@ inline NormalizedMetadata NormalizeMetadata(
     }
 
     if (Trim(out.album).empty()) {
-        // Primary separator used by Apple Music Windows: " — " (space + U+2014 + space)
-        constexpr std::wstring_view kEmDashSep = L" \u2014 ";
-        const size_t pos = out.artist.find(kEmDashSep);
-        if (pos != std::wstring::npos) {
-            const std::wstring left = Trim(std::wstring_view(out.artist).substr(0, pos));
-            const std::wstring right = Trim(std::wstring_view(out.artist).substr(pos + kEmDashSep.size()));
+        if (auto sep = FindArtistAlbumSeparator(out.artist)) {
+            const std::wstring left = Trim(std::wstring_view(out.artist).substr(0, sep->first));
+            const std::wstring right = Trim(std::wstring_view(out.artist).substr(sep->second));
             if (!left.empty() && !right.empty()) {
                 out.artist = left;
                 out.album = right;

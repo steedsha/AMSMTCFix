@@ -5,6 +5,7 @@
 #include <inspectable.h>
 #include <objidlbase.h>
 #include <SystemMediaTransportControlsInterop.h>
+#include <windows.applicationmodel.resources.h>
 #include <windows.media.h>
 
 #include "ApplePlayback.h"
@@ -56,10 +57,12 @@ std::atomic<uint64_t> g_seekRequests{ 0 };
 std::atomic<bool> g_hasPendingSeek{ false };
 std::atomic<std::int64_t> g_pendingSeekRaw100ns{ 0 };
 std::atomic<std::int64_t> g_offset100ns{ 0 };
+std::atomic<bool> g_playerKnownIdle{ false };
 
 std::mutex g_metaMutex;
 std::wstring g_cachedInternalArtist;
 std::wstring g_cachedInternalAlbum;
+std::wstring g_localizedNotPlaying;
 
 std::mutex g_logMutex;
 FILE* g_logFile = nullptr;
@@ -140,6 +143,35 @@ HSTRING MakeHStr(std::wstring_view ws) {
     HSTRING hs = nullptr;
     WindowsCreateString(ws.data(), static_cast<UINT32>(ws.size()), &hs);
     return hs;
+}
+
+/// Loads Apple Music's active localized SMTCPlayer_NotPlaying string directly from its PRI resource map
+/// so idle placeholder cleanup works across all Windows / Apple Music display languages without hardcoding.
+std::wstring ReadLocalizedNotPlayingString() {
+    using namespace ABI::Windows::ApplicationModel::Resources;
+    HSTRING cls = MakeHStr(L"Windows.ApplicationModel.Resources.ResourceLoader");
+    IResourceLoaderStatics2* statics = nullptr;
+    HRESULT hr = RoGetActivationFactory(cls, __uuidof(IResourceLoaderStatics2), reinterpret_cast<void**>(&statics));
+    if (cls) WindowsDeleteString(cls);
+    if (FAILED(hr) || !statics) return {};
+
+    HSTRING mapName = MakeHStr(L"AMP.UI.Views/Resources");
+    IResourceLoader* loader = nullptr;
+    hr = statics->GetForViewIndependentUseWithName(mapName, &loader);
+    if (mapName) WindowsDeleteString(mapName);
+    statics->Release();
+    if (FAILED(hr) || !loader) return {};
+
+    HSTRING key = MakeHStr(L"SMTCPlayer_NotPlaying");
+    HSTRING val = nullptr;
+    hr = loader->GetString(key, &val);
+    if (key) WindowsDeleteString(key);
+    loader->Release();
+    if (FAILED(hr) || !val) return {};
+
+    std::wstring out = HStrToWStr(val);
+    WindowsDeleteString(val);
+    return out;
 }
 
 struct DetourScope {
@@ -225,15 +257,19 @@ void SanitizeDisplayUpdater(ISystemMediaTransportControlsDisplayUpdater* updater
     (void)music->get_Artist(&hArtist);
     if (music2) (void)music2->get_AlbumTitle(&hAlbum);
 
-    std::wstring intArtist, intAlbum;
+    std::wstring intArtist, intAlbum, localizedIdle;
     {
         std::lock_guard lock(g_metaMutex);
         intArtist = g_cachedInternalArtist;
         intAlbum = g_cachedInternalAlbum;
+        localizedIdle = g_localizedNotPlaying;
     }
 
     auto norm = NormalizeMetadata(
-        HStrToWStr(hTitle), HStrToWStr(hArtist), HStrToWStr(hAlbum), intArtist, intAlbum);
+        HStrToWStr(hTitle), HStrToWStr(hArtist), HStrToWStr(hAlbum),
+        intArtist, intAlbum,
+        g_playerKnownIdle.load(std::memory_order_acquire),
+        localizedIdle);
 
     if (hTitle) WindowsDeleteString(hTitle);
     if (hArtist) WindowsDeleteString(hArtist);
@@ -492,10 +528,20 @@ DWORD WINAPI WorkerThread(LPVOID) {
     LogLine("AMSMTCFix worker started pid=%lu", GetCurrentProcessId());
 
     HANDLE hStop = CreateEventW(nullptr, TRUE, FALSE, L"Local\\AMSMTCFix_Stop");
+    if (hStop) ResetEvent(hStop);
     HANDLE hActive = CreateEventW(nullptr, TRUE, FALSE, L"Local\\AMSMTCFix_Active");
 
     HRESULT hrRo = RoInitialize(RO_INIT_MULTITHREADED);
     LogLine("RoInitialize hr=0x%08X", static_cast<unsigned>(hrRo));
+
+    {
+        std::wstring localizedIdle = ReadLocalizedNotPlayingString();
+        if (!localizedIdle.empty()) {
+            LogLine("Loaded localized SMTCPlayer_NotPlaying=[%s]", WStrToUtf8(localizedIdle).c_str());
+            std::lock_guard lock(g_metaMutex);
+            g_localizedNotPlaying = std::move(localizedIdle);
+        }
+    }
 
     HWND mainHwnd = nullptr;
     while (!mainHwnd && (!hStop || WaitForSingleObject(hStop, 0) != WAIT_OBJECT_0)) {
@@ -638,6 +684,7 @@ DWORD WINAPI WorkerThread(LPVOID) {
                 }
 
                 SyncPlaybackStatusAndControls(smtc, isPlaying, isPaused, true, canPlay, canPause);
+                g_playerKnownIdle.store(false, std::memory_order_release);
                 {
                     std::lock_guard lock(g_metaMutex);
                     g_cachedInternalArtist = std::move(snap.artist);
@@ -651,12 +698,14 @@ DWORD WINAPI WorkerThread(LPVOID) {
                 }
             } else {
                 g_hasPendingSeek.store(false, std::memory_order_relaxed);
+                g_playerKnownIdle.store(true, std::memory_order_release);
                 SyncPlaybackStatusAndControls(smtc, false, false, false, false, false);
                 g_preciseTimelineActive.store(false, std::memory_order_release);
                 tracker.Reset();
             }
         } else {
             g_hasPendingSeek.store(false, std::memory_order_relaxed);
+            g_playerKnownIdle.store(true, std::memory_order_release);
             SyncPlaybackStatusAndControls(smtc, isPlaying, isPaused, false, canPlay, canPause);
             g_preciseTimelineActive.store(false, std::memory_order_release);
             tracker.Reset();

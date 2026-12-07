@@ -32,13 +32,43 @@ int main() {
         assert(m.album == L"Album (Deluxe)");
     }
 
-    // 4. Clears Chinese & English Apple idle placeholders
+    // 4. Clears idle placeholders across languages (static fallback, dynamic localized string, and player-idle state)
     {
         auto zh = NormalizeMetadata(L"\u672a\u5728\u64ad\u653e", L"", L"");
         assert(zh.isIdlePlaceholder && zh.changed && zh.title.empty());
 
         auto en = NormalizeMetadata(L"Not Playing", L"", L"");
         assert(en.isIdlePlaceholder && en.changed && en.title.empty());
+
+        // Korean / French / German via dynamically loaded SMTCPlayer_NotPlaying string
+        auto ko = NormalizeMetadata(L"\uc7ac\uc0dd \uc911\uc774 \uc544\ub2d8", L"", L"", L"", L"", false, L"\uc7ac\uc0dd \uc911\uc774 \uc544\ub2d8");
+        assert(ko.isIdlePlaceholder && ko.changed && ko.title.empty());
+
+        auto fr = NormalizeMetadata(L"Aucune lecture", L"", L"", L"", L"", false, L"Aucune lecture");
+        assert(fr.isIdlePlaceholder && fr.changed && fr.title.empty());
+
+        // Any arbitrary future language when Player reports idle/placeholder
+        auto anyIdle = NormalizeMetadata(L"Arbitrary Localized Idle", L"", L"", L"", L"", true, L"");
+        assert(anyIdle.isIdlePlaceholder && anyIdle.changed && anyIdle.title.empty());
+
+        // Must NOT clear a real untagged track when player is not idle
+        auto untagged = NormalizeMetadata(L"My Untagged Demo", L"", L"", L"", L"", false, L"Not Playing");
+        assert(!untagged.isIdlePlaceholder && !untagged.changed && untagged.title == L"My Untagged Demo");
+    }
+
+    // 4b. Multilingual Artist/Album separators: NBSP (French), En-Dash (EU), RTL bidi marks, and safe non-splitting of ASCII '-'
+    {
+        auto frNbsp = NormalizeMetadata(L"Get Lucky", L"Daft Punk\u00A0\u2014 Random Access Memories", L"");
+        assert(frNbsp.changed && frNbsp.artist == L"Daft Punk" && frNbsp.album == L"Random Access Memories");
+
+        auto euEnDash = NormalizeMetadata(L"Sonne", L"Rammstein \u2013 Mutter", L"");
+        assert(euEnDash.changed && euEnDash.artist == L"Rammstein" && euEnDash.album == L"Mutter");
+
+        auto rtlBidi = NormalizeMetadata(L"Track", L"Fairuz \u2013\u200F Kifak Inta", L"");
+        assert(rtlBidi.changed && rtlBidi.artist == L"Fairuz" && rtlBidi.album == L"Kifak Inta");
+
+        auto asciiHyphen = NormalizeMetadata(L"Track", L"Jay-Z - Live", L"");
+        assert(!asciiHyphen.changed && asciiHyphen.artist == L"Jay-Z - Live" && asciiHyphen.album.empty());
     }
 
     // 5. TimelineTracker deduplicates unchanged samples and guards stale track-swap positions
