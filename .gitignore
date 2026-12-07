@@ -1,0 +1,17 @@
+# Build outputs
+build/
+dist/
+*.obj
+*.pdb
+*.exp
+*.lib
+*.ilk
+*.dll
+*.exe
+
+# Logs & local editor files
+*.log
+.vs/
+.vscode/
+.idea/
+.agents/

@@ -1,0 +1,45 @@
+name: Build Windows x64
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build and run unit tests
+        shell: pwsh
+        run: .\build.ps1
+
+      - name: Stage release package
+        shell: pwsh
+        run: |
+          $stage = Join-Path $PWD 'dist\AMSMTCFix-win-x64'
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          Copy-Item -Path @(
+            'build\amsmtcfix.dll',
+            'build\amsmtcfix-broker.exe',
+            'build\amsmtcfix-ctl.exe',
+            'config\amsmtcfix.ini',
+            'scripts\Install.ps1',
+            'scripts\Install.cmd',
+            'scripts\Uninstall.ps1',
+            'scripts\Uninstall.cmd',
+            'README.md',
+            'README_EN.md',
+            'LICENSE'
+          ) -Destination $stage -Force
+          Compress-Archive -Path "$stage\*" -DestinationPath 'dist\AMSMTCFix-win-x64.zip' -Force
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AMSMTCFix-win-x64
+          path: dist/AMSMTCFix-win-x64.zip
