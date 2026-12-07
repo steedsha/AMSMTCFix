@@ -33,7 +33,7 @@ jobs:
             'scripts\Uninstall.ps1',
             'scripts\Uninstall.cmd',
             'README.md',
-            'README_EN.md',
+            'README_ZH.md',
             'LICENSE'
           ) -Destination $stage -Force
           Compress-Archive -Path "$stage\*" -DestinationPath 'dist\AMSMTCFix-win-x64.zip' -Force
