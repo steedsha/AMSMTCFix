@@ -378,37 +378,41 @@ bool PushTimeline(ISystemMediaTransportControls2* smtc2, const SanitizedTimeline
 
 struct PlayerHandle {
     IInspectable* raw = nullptr;
+    IPlayerV173* v173 = nullptr;
     IPlayerV170* v170 = nullptr;
     IPlayerV164* v164 = nullptr;
 
     void Release() {
+        if (v173) { v173->Release(); v173 = nullptr; }
         if (v170) { v170->Release(); v170 = nullptr; }
         if (v164) { v164->Release(); v164 = nullptr; }
         if (raw) { raw->Release(); raw = nullptr; }
     }
 
-    bool Valid() const { return v170 != nullptr || v164 != nullptr; }
+    bool Valid() const { return v173 || v170 || v164; }
 
-    HRESULT GetNowPlayingItem(IInspectable** out) const {
-        if (v170) return v170->get_NowPlayingItem(reinterpret_cast<void**>(out));
-        if (v164) return v164->get_NowPlayingItem(reinterpret_cast<void**>(out));
+    // Calls f(<the IID generation Apple Music answered to>).
+    template <typename F>
+    HRESULT Visit(F&& f) const {
+        if (v173) return f(v173);
+        if (v170) return f(v170);
+        if (v164) return f(v164);
         return E_NOINTERFACE;
     }
 
+    HRESULT GetNowPlayingItem(IInspectable** out) const {
+        return Visit([&](auto* p) { return p->get_NowPlayingItem(reinterpret_cast<void**>(out)); });
+    }
+
     HRESULT GetPlayerState(IInspectable** out) const {
-        if (v170) return v170->get_PlayerState(reinterpret_cast<void**>(out));
-        if (v164) return v164->get_PlayerState(reinterpret_cast<void**>(out));
-        return E_NOINTERFACE;
+        return Visit([&](auto* p) { return p->get_PlayerState(reinterpret_cast<void**>(out)); });
     }
 
     HRESULT SetPositionAsync(std::int64_t pos100ns, bool scrubbing) const {
         IInspectable* op = nullptr;
-        HRESULT hr = E_NOINTERFACE;
-        if (v170) {
-            hr = v170->SetPositionAsync(pos100ns, scrubbing ? TRUE : FALSE, reinterpret_cast<void**>(&op));
-        } else if (v164) {
-            hr = v164->SetPositionAsync(pos100ns, scrubbing ? TRUE : FALSE, reinterpret_cast<void**>(&op));
-        }
+        HRESULT hr = Visit([&](auto* p) {
+            return p->SetPositionAsync(pos100ns, scrubbing ? TRUE : FALSE, reinterpret_cast<void**>(&op));
+        });
         if (op) op->Release();
         return hr;
     }
@@ -437,10 +441,17 @@ bool AcquireApplePlayer(PlayerHandle& out) {
     statics->Release();
     if (FAILED(hr) || !out.raw) return false;
 
-    if (FAILED(out.raw->QueryInterface(__uuidof(IPlayerV170), reinterpret_cast<void**>(&out.v170)))) {
+    if (FAILED(out.raw->QueryInterface(__uuidof(IPlayerV173), reinterpret_cast<void**>(&out.v173))) &&
+        FAILED(out.raw->QueryInterface(__uuidof(IPlayerV170), reinterpret_cast<void**>(&out.v170)))) {
         (void)out.raw->QueryInterface(__uuidof(IPlayerV164), reinterpret_cast<void**>(&out.v164));
     }
     if (!out.Valid()) {
+        // Unknown Apple Music build: log once so a new IID generation is easy to spot.
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            LogLine("AMP.Services.Player exposes no known IPlayer IID; Apple Music was probably updated");
+        }
         out.Release();
         return false;
     }
@@ -488,6 +499,21 @@ bool ReadNowPlayingItem(ItemIface* item, ItemSnapshot& out) {
     if (hArtist) WindowsDeleteString(hArtist);
     if (hAlbum) WindowsDeleteString(hAlbum);
     return true;
+}
+
+template <typename ItemIface>
+bool TryReadItem(IInspectable* insp, ItemSnapshot& out) {
+    ItemIface* item = nullptr;
+    if (FAILED(insp->QueryInterface(__uuidof(ItemIface), reinterpret_cast<void**>(&item))) || !item) return false;
+    const bool ok = ReadNowPlayingItem(item, out);
+    item->Release();
+    return ok;
+}
+
+bool ReadItemAnyVersion(IInspectable* insp, ItemSnapshot& out) {
+    // An object answers to exactly one generation's IID, so the other QIs fail harmlessly.
+    return TryReadItem<INowPlayingItemV173>(insp, out) || TryReadItem<INowPlayingItemV170>(insp, out) ||
+           TryReadItem<INowPlayingItemV164>(insp, out);
 }
 
 void SyncPlaybackStatusAndControls(
@@ -623,7 +649,8 @@ DWORD WINAPI WorkerThread(LPVOID) {
         if (!player.Valid()) {
             if (playerRetryCounter++ % 25 == 0) {
                 if (AcquireApplePlayer(player)) {
-                    LogLine("Acquired AMP.Services.Player (v170=%d v164=%d)",
+                    LogLine("Acquired AMP.Services.Player (v173=%d v170=%d v164=%d)",
+                        static_cast<int>(player.v173 != nullptr),
                         static_cast<int>(player.v170 != nullptr),
                         static_cast<int>(player.v164 != nullptr));
                 }
@@ -651,15 +678,7 @@ DWORD WINAPI WorkerThread(LPVOID) {
             snap.sample.playing = isPlaying;
             bool readOk = false;
 
-            INowPlayingItemV170* item170 = nullptr;
-            INowPlayingItemV164* item164 = nullptr;
-            if (SUCCEEDED(itemInsp->QueryInterface(__uuidof(INowPlayingItemV170), reinterpret_cast<void**>(&item170))) && item170) {
-                readOk = ReadNowPlayingItem(item170, snap);
-                item170->Release();
-            } else if (SUCCEEDED(itemInsp->QueryInterface(__uuidof(INowPlayingItemV164), reinterpret_cast<void**>(&item164))) && item164) {
-                readOk = ReadNowPlayingItem(item164, snap);
-                item164->Release();
-            }
+            readOk = ReadItemAnyVersion(itemInsp, snap);
             itemInsp->Release();
 
             if (readOk && !snap.isPlaceholder) {

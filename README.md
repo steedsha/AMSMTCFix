@@ -19,7 +19,7 @@ In-process **SMTC** fixer for **Apple Music on Windows** (Microsoft Store / MSIX
 ## Compatibility
 
 - Windows 10/11 x64, Apple Music for Windows (MSIX).
-- Verified on `1.7.0.155` (`AppleInc.AppleMusicWin_1.1792.39681.0_x64__nzyj5cx40ttqa`); ABI table also includes `1.6.4.90`. Degrades safely without crashing if future updates change internal IIDs.
+- Verified on `1.7.3.57` (`AppleInc.AppleMusicWin_1.1795.14597.0_x64__nzyj5cx40ttqa`); ABI table also includes `1.7.0.155` and `1.6.4.90`. Degrades safely without crashing if future updates change internal IIDs.
 
 ## Usage
 

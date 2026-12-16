@@ -19,7 +19,7 @@
 ## 兼容环境
 
 - Windows 10/11 x64，Apple Music for Windows（Microsoft Store / MSIX 版）。
-- 已在 `1.7.0.155`（`AppleInc.AppleMusicWin_1.1792.39681.0_x64__nzyj5cx40ttqa`）实机验证通过，同时兼容 `1.6.4.90` IID；未来更新若变更内部接口会自动安全降级不崩溃。
+- 已在 `1.7.3.57`（`AppleInc.AppleMusicWin_1.1795.14597.0_x64__nzyj5cx40ttqa`）实机验证通过，同时兼容 `1.7.0.155` 与 `1.6.4.90` IID；未来更新若变更内部接口会自动安全降级不崩溃。
 
 ## 使用方法
 
